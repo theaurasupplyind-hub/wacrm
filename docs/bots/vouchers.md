@@ -362,6 +362,38 @@ Si llega un voucher ambiguo mientras hay otros pendientes: se procesa y guarda,
 se suprime el mensaje de candidatos (solo "comprobante guardado"), y se muestran
 al resolverse los anteriores.
 
+### Confirmación tardía (TTL + revalidación + marca)
+
+La pregunta de confirmación ("¿Es esa? Respondé sí", "¿Confirmás que querés
+pagar estas facturas?") deja un `pending` en `voucher_context`:
+
+| Constante | Valor | Uso |
+|---|---|---|
+| `VOUCHER_PENDING_TTL_MS` | 24 h | Cuánto vive el pending (**antes 30 min**) |
+| `VOUCHER_CONFIRM_FRESH_MS` | 30 min | Ventana en la que no hace falta revalidar |
+
+- **Hasta 30 min:** el "sí" se aplica igual que siempre (camino rápido).
+- **De 30 min a 24 h:** el "sí" sigue funcionando, pero **antes de pagar** se
+  revalida la factura en FacBal (`revalidateStaleInvoice`): si ya no está
+  pendiente o el saldo cambió, no se paga y se contesta el motivo. Si FacBal
+  falla, tampoco se paga — mejor pedir el comprobante de nuevo que arriesgar
+  un pago duplicado.
+- **Pasadas las 24 h:** el pending vence. Si el usuario igual contesta
+  "sí"/"A", el motor responde en **texto** ("Esa confirmación ya no está
+  activa…") usando `conversations.voucher_confirm_marker` (migración 057) y
+  **nunca** manda el mensaje al agente LLM: ese no tiene tool de voucher y
+  terminaría mintiendo ("Tomo el pago…" sin registrar nada). Lo mismo para el
+  tap de los botones [Confirmar]/[Cancelar].
+- **Pendiente viejo (>30 min) y texto que no es respuesta** ("gracias"): el
+  motor **no** se lo pasa al pipeline (`voucherPendingStale`), si no durante
+  las 24 h le respondería "No entendimos tu respuesta" a cualquier mensaje.
+  En ese caso contesta el asistente, como si no hubiera pending.
+
+La marca se escribe al agregar un pending (`addPendingVoucher`), se actualiza
+al sacarlo de la cola (`removePendingVoucher`) y se limpia con el comando de
+reset. Vive en columna propia (igual que `voucher_awaiting_match`) para no
+hacer read-modify-write sobre `voucher_context`.
+
 ### Comando de reset
 
 Enviar el texto `jesusdanielllavesecreta` limpia todo el contexto de vouchers
@@ -391,6 +423,9 @@ pendientes de esa conversación (pending + pendingTexts + `voucher_awaiting_matc
 | 16 | Follow-up con monto puro ("422000") | path con monto (Fase 1) |
 | 17 | Follow-up con nombre ("Martina") | path por nombre |
 | 18 | Follow-up "cancelar" o intent fuerte | limpia el awaiting y sigue el flujo normal |
+| 19 | "sí" a los 40 min (pending vivo, > 30 min) | `revalidateStaleInvoice` → paga si la factura sigue igual; si cambió, explica y no paga |
+| 20 | "sí" a las 25 h (pending vencido) | respuesta en texto "Esa confirmación ya no está activa…", sin agente LLM |
+| 21 | Tap de [Confirmar] con el pending vencido | ídem: respuesta en texto con la marca (`voucher_confirm_marker`) |
 
 ---
 
@@ -458,3 +493,4 @@ score; se preserva en multi-turn para confirmaciones posteriores.
 | `042_voucher_match_status_multi_invoice.sql` | CHECK incluye `multi_invoice` |
 | `043_voucher_atomic_pending.sql` | RPCs atómicos `voucher_append_pending` / `voucher_remove_pending` |
 | `055_voucher_awaiting_match.sql` | Columna `conversations.voucher_awaiting_match` (follow-up "monto o nombre") |
+| `057_voucher_confirm_marker.sql` | Columna `conversations.voucher_confirm_marker` (marca de confirmación pedida) |

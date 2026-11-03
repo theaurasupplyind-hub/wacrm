@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { guardAssistantReply, FORBIDDEN_REPLY_FALLBACK } from './reply-guard'
+import { guardAssistantReply, FORBIDDEN_REPLY_FALLBACK, FORBIDDEN_PAYMENT_FALLBACK } from './reply-guard'
 
 describe('guardAssistantReply (G3)', () => {
   it('bloquea el formato de creación de presupuesto inventado', () => {
@@ -23,5 +23,19 @@ describe('guardAssistantReply (G3)', () => {
   it('permite el preview de confirmación de una escritura (gasto)', () => {
     const t = 'Revisá antes de guardar (gasto): "gasté 5000 en luz". ¿Confirmás?'
     expect(guardAssistantReply(t).blocked).toBe(false)
+  })
+
+  it('bloquea afirmar un pago sin escritura (caso 2026-11-03)', () => {
+    const r = guardAssistantReply('Entendido. Tomo el pago de $158.000,00 para Marcelo.')
+    expect(r.blocked).toBe(true)
+    expect(r.text).toBe(FORBIDDEN_PAYMENT_FALLBACK)
+  })
+
+  it('bloquea "registré el pago" sin tool de escritura', () => {
+    expect(guardAssistantReply('Listo, registré el pago de $581.000 para Cesar Detalles.').blocked).toBe(true)
+  })
+
+  it('permite decir que NO se registró ningún pago', () => {
+    expect(guardAssistantReply('No registré ningún pago. Reenviá el comprobante y lo revisamos.').blocked).toBe(false)
   })
 })

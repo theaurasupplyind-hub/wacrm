@@ -21,6 +21,7 @@ export type DispatchReason =
   | 'clarify_reask'
   | 'clarify_expired'
   | 'clarify_cancelled'
+  | 'voucher_confirm_expired'
   | 'intent'
   | 'multi_expense'
   | 'fallback_regex'

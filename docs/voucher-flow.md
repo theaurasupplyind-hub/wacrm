@@ -176,6 +176,35 @@ fuzzy:
 3. Confirm → `processVoucherMessage` registers the payment with the stored method.
 4. Cancel → nothing is registered and the pending is cleared.
 
+#### Late confirmation (TTL + revalidation + marker)
+
+| Constant | Value | Purpose |
+|----------|-------|---------|
+| `VOUCHER_PENDING_TTL_MS` | 24 h | How long the pending lives (**was 30 min**) |
+| `VOUCHER_CONFIRM_FRESH_MS` | 30 min | Window where no revalidation is needed |
+
+- **≤ 30 min:** unchanged fast path.
+- **30 min – 24 h:** the "yes" still works, but before paying the invoice is
+  **revalidated** in FacBal (`revalidateStaleInvoice`): if it is no longer
+  pending or the balance changed, nothing is paid and the reason is explained.
+  If FacBal fails, nothing is paid either (better to ask for the receipt again
+  than risk a duplicate payment).
+- **> 24 h:** the pending expires. If the user still answers "sí"/"A", the
+  engine replies **in text** ("Esa confirmación ya no está activa…") using
+  `conversations.voucher_confirm_marker` (migration 057) and **never** hands
+  the message to the LLM agent — it has no voucher tool and would claim
+  "Tomo el pago…" without registering anything. Same for a
+  [Confirm]/[Cancelar] button tap.
+- **Stale pending (>30 min) + text that is not an answer** ("gracias"): the
+  engine does **not** forward it to the pipeline (`voucherPendingStale`),
+  otherwise it would answer "No entendimos tu respuesta" to every message for
+  24 h. The assistant replies instead, as if there were no pending.
+
+The marker is written by `addPendingVoucher`, refreshed by
+`removePendingVoucher` and cleared by the reset command. It lives in its own
+column (like `voucher_awaiting_match`) to avoid a read-modify-write on
+`voucher_context`, whose pendings are appended with atomic RPCs.
+
 ### Follow-up `voucher_awaiting_match`
 
 When there is no invoice at all (exact, local, or fuzzy), the state is stored in
@@ -275,12 +304,15 @@ voucher context for that conversation (pending items + pending texts +
 | `src/app/api/whatsapp/webhook/route.ts` | WhatsApp webhook — dispatches to pipeline |
 | `src/app/(dashboard)/voucher-debug/page.tsx` | Admin debug UI for pipeline tracing |
 | `supabase/migrations/055_voucher_awaiting_match.sql` | `conversations.voucher_awaiting_match` column |
+| `supabase/migrations/057_voucher_confirm_marker.sql` | `conversations.voucher_confirm_marker` column (expired-confirmation marker) |
 
 ## Key Constants
 
 | Constant | Value | Location |
 |----------|-------|----------|
 | `NAME_MATCH_THRESHOLD` | 0.5 | `voucher-matching.ts:3` (strong score; local match < 0.5 is confirmed) |
+| `VOUCHER_PENDING_TTL_MS` | 86,400,000 (24 h) | `voucher-context.ts` (pending + confirm marker) |
+| `VOUCHER_CONFIRM_FRESH_MS` | 1,800,000 (30 min) | `voucher-context.ts` (revalidate after this) |
 | `VOUCHER_AWAITING_MATCH_TTL_MS` | 300,000 (5 min) | `voucher-context.ts` |
 | `MEDIA_TIMEOUT_MS` | 15,000 | `voucher-pipeline.ts:14` |
 | `PENDING_TEXT_TTL_MS` | 60,000 | `voucher-context.ts:24` |

@@ -176,9 +176,14 @@ pipeline activo.
 
 **Confirmación:** los matches débiles/sin nombre/transfer/fuzzy guardan un
 pending (`text/efectivo` o `text/transferencia`) y envían Confirmar/Cancelar;
-nunca se paga a ciegas. **Follow-up:** `voucher_awaiting_match` (TTL 5 min,
+nunca se paga a ciegas. **Confirmación tardía:** el pending vive **24 h**;
+hasta 30 min se aplica sin revalidar, de 30 min a 24 h se revalida la factura
+en FacBal antes de pagar, y si venció el "sí" se responde en texto con
+`voucher_confirm_marker` (migración 057) — nunca se manda al agente LLM.
+**Follow-up:** `voucher_awaiting_match` (TTL 5 min,
 columna separada) acepta un monto puro o un nombre; un intent fuerte o
-"cancelar" lo limpia. Spec completa en [`vouchers.md`](./vouchers.md#voucher-por-texto-sin-imagen).
+"cancelar" lo limpia. Spec completa en [`vouchers.md`](./vouchers.md#voucher-por-texto-sin-imagen)
+y [`decisiones-y-gotchas.md`](./decisiones-y-gotchas.md) §15.
 
 ---
 
@@ -352,6 +357,7 @@ src/lib/catalog/
 | `054_bot_pending_confirms.sql` | `bot_pending_confirms` | Confirmaciones pendientes |
 | `055_voucher_awaiting_match.sql` | `conversations.voucher_awaiting_match` | Follow-up "monto o nombre" del voucher por texto |
 | `056_conversation_bot_last_turn.sql` | `conversations.bot_last_turn` (JSONB) | Desenlace del último turno (fallback/reintento) |
+| `057_voucher_confirm_marker.sql` | `conversations.voucher_confirm_marker` (JSONB) | Marca de "confirmación de voucher pedida" (¿Es esa? / ¿Confirmás?) para responder en texto un "sí" huérfano en vez de mandarlo al agente |
 
 ### Contexto del agente
 

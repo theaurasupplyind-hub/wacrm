@@ -44,8 +44,100 @@ const PENDING_TEXT_TTL_MS = 60_000
 /**
  * Un comprobante pendiente sin resolver por más de este tiempo se considera
  * abandonado y se descarta (evita que un pending viejo "secuestre" textos).
+ *
+ * 24 h (antes 30 min): la confirmación "¿Es esa? Respondé sí" no puede vencer
+ * a los 30 minutos — el usuario responde tarde y, sin pending, el turno caía
+ * al agente LLM, que contestaba "Tomo el pago…" sin registrar nada
+ * (incidente 2026-11-03, `decisiones-y-gotchas.md` §15). Para que un pending
+ * viejo no pague a ciegas, por encima de `VOUCHER_CONFIRM_FRESH_MS` se
+ * **revalida** la factura antes de registrar (ver `voucher-pipeline.ts`).
  */
-export const VOUCHER_PENDING_TTL_MS = 30 * 60 * 1000
+export const VOUCHER_PENDING_TTL_MS = 24 * 60 * 60 * 1000
+
+/**
+ * Ventana en la que una confirmación se honra sin revalidar (camino rápido,
+ * igual que siempre). Más allá de esto el pipeline relee la factura en FacBal
+ * antes de pagar.
+ */
+export const VOUCHER_CONFIRM_FRESH_MS = 30 * 60 * 1000
+
+/**
+ * "¿Es esa? Respondé sí": se pidió una confirmación de voucher y todavía no
+ * llegó. Vive en `conversations.voucher_confirm_marker` (migración 057).
+ *
+ * Sirve para detectar un "sí" huérfano: si el pending ya venció, el webhook
+ * responde en texto ("esa confirmación venció") en vez de mandar el mensaje al
+ * agente LLM, que no tiene tool de voucher y termina mintiendo.
+ */
+export interface VoucherConfirmMarker {
+  invoiceId: number | null
+  numero: string | null
+  cliente: string | null
+  monto: number | null
+  /** Timestamp (ms) en que se envió la pregunta de confirmación. */
+  askedAt: number
+}
+
+/** TTL de la marca: igual al del pending. */
+export const VOUCHER_CONFIRM_MARKER_TTL_MS = VOUCHER_PENDING_TTL_MS
+
+/**
+ * Respuestas determinísticas cuando llega un sí/no a una confirmación que ya
+ * venció. Vive acá (y no en `engine.ts`) porque las usa el motor y también el
+ * tap de los botones [Confirmar]/[Cancelar] en el webhook.
+ */
+export const VOUCHER_CONFIRM_EXPIRED_MSG =
+  'Esa confirmación ya no está activa (venció). Reenviá el comprobante y lo registro de nuevo.'
+export const VOUCHER_CONFIRM_EXPIRED_CANCEL_MSG =
+  'Listo, no registré ningún pago. Si querés retomar, mandame de nuevo el comprobante.'
+
+export function isConfirmMarkerFresh(
+  marker: VoucherConfirmMarker | null | undefined,
+  now = Date.now(),
+  ttlMs = VOUCHER_CONFIRM_MARKER_TTL_MS,
+): boolean {
+  if (!marker || typeof marker.askedAt !== 'number') return false
+  const delta = now - marker.askedAt
+  // delta < 0 = reloj adelantado: no la tratamos como fresca.
+  return delta >= 0 && delta <= ttlMs
+}
+
+/** ¿El usuario contestó con un sí pelado (no una letra ni un nombre)? */
+const BARE_YES_RE =
+  /^(si|sii|sip|dale|ok|okey|listo|confirmo|adelante|perfecto|bueno|eso|eso es|es esa|la misma|por supuesto|de una)$/
+const BARE_NO_RE = /^(no|nop|cancelar|cancelo|mejor no|olvidalo|dejalo|ninguna|ninguno)$/
+
+function bareReplyMatches(text: string, re: RegExp): boolean {
+  const raw = (text || '').trim()
+  if (!raw || /[?¿]/.test(raw)) return false
+  const t = raw.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+  return re.test(t)
+}
+
+/** ¿Contestó "sí" (o su equivalente) a una confirmación? */
+export function isBareConfirmReply(text: string): boolean {
+  return bareReplyMatches(text, BARE_YES_RE)
+}
+
+/** ¿Contestó "no"/"cancelar" a una confirmación? */
+export function isBareCancelReply(text: string): boolean {
+  return bareReplyMatches(text, BARE_NO_RE)
+}
+
+/** ¿Contestó con un sí/no pelado (no una letra ni un nombre)? */
+export function isBareConfirmationReply(text: string): boolean {
+  return isBareConfirmReply(text) || isBareCancelReply(text)
+}
+
+/**
+ * ¿Es una respuesta corta típica de una confirmación? Sí/no pelado o una
+ * sola letra (A, B, C…) de una lista de opciones.
+ */
+export function isConfirmationStyleReply(text: string): boolean {
+  const t = (text || '').trim()
+  if (isBareConfirmationReply(t)) return true
+  return /^[a-z]$/i.test(t)
+}
 
 /** TTL del follow-up "¿me pasás el monto o el nombre completo?". */
 export const VOUCHER_AWAITING_MATCH_TTL_MS = 5 * 60 * 1000
@@ -152,6 +244,17 @@ export async function addPendingVoucher(
       conv_id: conversationId,
       new_item: item as unknown as Record<string, unknown>,
     })
+    // Marca de "confirmación pedida": si el pending vence y llega un "sí"
+    // huérfano, el webhook responde en texto en vez de mandarlo al agente LLM
+    // (que no tiene tool de voucher y terminaría mintiendo).
+    const first = item.candidates?.[0] ?? null
+    await saveConfirmMarker(db, conversationId, {
+      invoiceId: first?.invoice_id ?? null,
+      numero: first?.numero_factura ?? null,
+      cliente: first?.cliente_nombre ?? null,
+      monto: item.extraction?.monto ?? first?.saldo_pendiente ?? null,
+      askedAt: item.createdAt,
+    })
   } catch (err) {
     console.error('[voucher] add pending error:', err)
   }
@@ -167,6 +270,23 @@ export async function removePendingVoucher(
       conv_id: conversationId,
       msg_id: sourceMessageId,
     })
+    // La marca sigue a la cola: si queda otro pending, apunta a ese; si no
+    // queda ninguno, se limpia para no responder "venció" sin motivo.
+    const ctx = await loadVoucherContext(db, conversationId)
+    const next = ctx.pending[0]
+    await saveConfirmMarker(
+      db,
+      conversationId,
+      next
+        ? {
+            invoiceId: next.candidates?.[0]?.invoice_id ?? null,
+            numero: next.candidates?.[0]?.numero_factura ?? null,
+            cliente: next.candidates?.[0]?.cliente_nombre ?? null,
+            monto: next.extraction?.monto ?? next.candidates?.[0]?.saldo_pendiente ?? null,
+            askedAt: next.createdAt ?? Date.now(),
+          }
+        : null,
+    )
   } catch (err) {
     console.error('[voucher] remove pending error:', err)
   }
@@ -203,6 +323,7 @@ export async function clearVoucherContext(
   db: import('@supabase/supabase-js').SupabaseClient,
   conversationId: string,
 ): Promise<void> {
+  await saveConfirmMarker(db, conversationId, null)
   return saveVoucherContext(db, conversationId, { pending: [], pendingTexts: [] })
 }
 
@@ -260,5 +381,43 @@ export async function clearAwaitingMatch(
       .eq('id', conversationId)
   } catch (err) {
     console.error('[voucher] clear awaiting match error:', err)
+  }
+}
+
+/** Lee la marca de "confirmación pedida" (columna propia, migración 057). */
+export async function loadConfirmMarker(
+  db: import('@supabase/supabase-js').SupabaseClient,
+  conversationId: string,
+): Promise<VoucherConfirmMarker | null> {
+  try {
+    const { data } = await db
+      .from('conversations')
+      .select('voucher_confirm_marker')
+      .eq('id', conversationId)
+      .maybeSingle()
+    const raw = data?.voucher_confirm_marker as VoucherConfirmMarker | null
+    if (!raw || typeof raw.askedAt !== 'number') return null
+    return raw
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Guarda (o limpia con `null`) la marca. Columna aparte a propósito: no se
+ * toca `voucher_context`, cuyos pendientes se manejan con RPCs atómicas.
+ */
+export async function saveConfirmMarker(
+  db: import('@supabase/supabase-js').SupabaseClient,
+  conversationId: string,
+  marker: VoucherConfirmMarker | null,
+): Promise<void> {
+  try {
+    await db
+      .from('conversations')
+      .update({ voucher_confirm_marker: marker })
+      .eq('id', conversationId)
+  } catch (err) {
+    console.error('[voucher] save confirm marker error:', err)
   }
 }

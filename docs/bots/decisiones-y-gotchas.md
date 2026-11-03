@@ -382,3 +382,52 @@ confirmación para nombre débil y para transferencia; el voucher sigue fuera
 del agente.
 
 Origen: casos Marcelo/Cesar (WhatsApp, 2026-11-03) + regresión `17ea74c`.
+
+## 15. Incidente 2026-11-03: "sí" tardío, pending vencido y el LLM mintiendo
+
+Conversación real: el bot pregunta *"¿Es esa? Respondé 'sí' para confirmar"* a
+las 11:23 (Marcelo) y a las 14:23 (Cesar). El usuario contesta **"sí" a las
+14:57** — 3 h 34 min y 34 min después. El bot respondió *"Entendido. Tomo el
+pago de $158.000,00 para Marcelo"* y **no registró nada**.
+
+**Causa:** `VOUCHER_PENDING_TTL_MS` era de **30 minutos**. `loadVoucherContext`
+descarta los pendientes vencidos, así que al llegar el "sí" ya no había
+`pending`: el motor no mandó el mensaje a `processVoucherMessage` y el texto
+cayó al **agente LLM**. El modelo vio en el historial "Respondé sí" y
+improvisó *"Tomo el pago…"*; pero **los vouchers están fuera del agente** (no
+tiene `registrar_pago_factura`), así que no escribió nada.
+
+No era el "fallback determinístico → agente" (ese sólo corre si un handler no
+respondió): era la rama normal del asistente, con un mensaje huérfano.
+
+**Fix (2026-11-03), tres patas:**
+
+1. **TTL 24 h + revalidación** (`voucher-context.ts`,
+   `voucher-pipeline.ts`): el pending vive un día. Hasta 30 min
+   (`VOUCHER_CONFIRM_FRESH_MS`) se aplica igual que siempre; de 30 min a 24 h
+   `revalidateStaleInvoice()` relee la factura en FacBal antes de pagar — si
+   ya no está pendiente o el saldo cambió, no paga y explica. Si FacBal falla,
+   tampoco paga (mejor pedir el comprobante que arriesgar un pago duplicado).
+2. **Marca de confirmación** (`conversations.voucher_confirm_marker`,
+   migración 057): si el pending venció y llega un sí/letra, el **motor**
+   responde en texto *"Esa confirmación ya no está activa…"* y limpia la
+   marca. Nunca va al LLM. Vale también para el tap de [Confirmar]/[Cancelar].
+3. **Guard de salida del agente** (`reply-guard.ts` + `prompts.ts`): bloquea
+   *"Tomo el pago" / "registré el pago"* sin tool de escritura y lo reemplaza
+   por *"No registré ningún pago…"*.
+4. **Pending viejo no secuestra textos** (`voucherPendingStale`): con el TTL
+   en 24 h, un "gracias" a las 20 h no se le manda al pipeline (si no le
+   respondería *"No entendimos tu respuesta"*); sólo va lo que parece una
+   respuesta real (letra/sí/nombre) y en ese caso el asistente calla.
+
+**Tradeoff asumido:** un "sí" entre 30 min y 24 h paga si la factura sigue
+igual (revalidada). Más allá de 24 h no se paga: se pide reenviar el
+comprobante.
+
+**Tests:** `engine.test.ts` (sí/letra huérfano → respuesta determinística;
+marca vencida o pending vivo → no intercepta), `voucher-context.test.ts` (TTLs
+y clasificación de la respuesta), `reply-guard.test.ts` (bloqueo del "Tomo el
+pago").
+
+Origen: WhatsApp 2026-11-03 (pagos de Marcelo $158.000 y Cesar $581.000
+confirmados tarde) + TTL de 30 min introducido en `bacc20e` (2026-09-28).

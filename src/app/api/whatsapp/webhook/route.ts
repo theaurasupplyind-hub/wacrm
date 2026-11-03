@@ -23,7 +23,7 @@ import {
   loadAttendanceContext,
   clearAttendanceContext,
 } from '@/lib/attendance'
-import { loadVoucherContext, pushPendingText, clearVoucherContext, loadAwaitingMatch, clearAwaitingMatch } from '@/lib/ai/voucher-context'
+import { loadVoucherContext, pushPendingText, clearVoucherContext, loadAwaitingMatch, clearAwaitingMatch, loadConfirmMarker, saveConfirmMarker, isConfirmationStyleReply, isConfirmMarkerFresh, VOUCHER_CONFIRM_EXPIRED_MSG, VOUCHER_CONFIRM_EXPIRED_CANCEL_MSG, VOUCHER_CONFIRM_FRESH_MS } from '@/lib/ai/voucher-context'
 import { engineSendText, engineSendInteractiveButtons } from '@/lib/flows/meta-send'
 import { PENDING_CONTEXT_TTL_MS } from '@/lib/bot/router'
 import { planTurn, reconcilePlans } from '@/lib/bot/engine'
@@ -1213,6 +1213,26 @@ async function processMessage(
             contactId: contactRecord.id, conversationId: conversation.id,
           }).catch((err) => console.error('[voucher] Button context error:', err))
         )
+      } else {
+        // El pending venció: si la marca dice que pedimos confirmación, se
+        // contesta en texto (nunca se manda al agente LLM, que no puede pagar).
+        const marker = await loadConfirmMarker(supabaseAdmin(), conversation.id)
+        if (isConfirmMarkerFresh(marker)) {
+          console.log('[voucher] button tap on expired confirm conv=%s invoice=%s', conversation.id, marker?.numero ?? '-')
+          await saveConfirmMarker(supabaseAdmin(), conversation.id, null)
+          const reply = interactiveReplyId === VOUCHER_CONFIRM_ID
+            ? VOUCHER_CONFIRM_EXPIRED_MSG
+            : VOUCHER_CONFIRM_EXPIRED_CANCEL_MSG
+          bgTasks.push(
+            engineSendText({
+              accountId, userId: configOwnerUserId,
+              conversationId: conversation.id, contactId: contactRecord.id,
+              text: reply,
+            })
+              .then(() => {})
+              .catch((err) => console.error('[voucher] expired-confirm reply failed:', err)),
+          )
+        }
       }
     } else if (expenseConfirming) {
       interactiveConsumed = true
@@ -1528,11 +1548,27 @@ async function processMessage(
   // voucher-media, media-gasto y confirms interactivos son gates pre-turno y
   // quedan arriba/afuera (ver docs/bots/decisiones-y-gotchas.md §9).
   const voucherPendingCandidates = voucherCtx.pending.flatMap((p) => p.candidates)
+  // ¿Todos los pendientes de voucher superaron la ventana fresca (30 min)?
+  // Si sí, sólo se trata como respuesta lo que PAREZCA una respuesta real
+  // (letra/sí/nombre): con un TTL de 24 h, secuestrar textos normales
+  // ("gracias") durante un día produciría "No entendimos tu respuesta".
+  const voucherPendingStale =
+    voucherCtx.pending.length > 0 &&
+    voucherCtx.pending.every(
+      (p) => p.createdAt != null && Date.now() - p.createdAt > VOUCHER_CONFIRM_FRESH_MS,
+    )
   const captionIsForcedVoucher =
     (message.type === 'image' || message.type === 'document') &&
     !!(message.image?.caption?.trim() || message.document?.caption?.trim()) &&
     !/^[a-zA-Z]\s*$/.test((message.image?.caption || message.document?.caption || '').trim()) &&
     !/^[a-zA-Z](\s*,\s*[a-zA-Z])+\s*$/.test((message.image?.caption || message.document?.caption || '').trim())
+
+  // Marca de "confirmación pedida": sólo hace falta leerla si el mensaje
+  // parece una respuesta a esa confirmación (evita 1 query por mensaje).
+  const voucherConfirmMarker =
+    !hasPendingVoucher && isConfirmationStyleReply(inboundText)
+      ? await loadConfirmMarker(supabaseAdmin(), conversation.id)
+      : null
 
   let plan = planTurn({
     botAllowed,
@@ -1544,6 +1580,8 @@ async function processMessage(
     extraction,
     clarify: clarifyLoad,
     voucherAwaitingMatch,
+    voucherConfirmMarker,
+    voucherPendingStale,
     hasPendingExpense,
     hasPendingAttendance,
     hasPendingVoucher,
@@ -1857,6 +1895,9 @@ async function processMessage(
         break
       case 'clear_voucher_awaiting':
         await clearAwaitingMatch(supabaseAdmin(), conversation.id)
+        break
+      case 'clear_voucher_confirm':
+        await saveConfirmMarker(supabaseAdmin(), conversation.id, null)
         break
       case 'save_clarify':
         await saveClarifyContext(supabaseAdmin(), conversation.id, action.state)

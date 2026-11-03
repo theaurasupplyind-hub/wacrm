@@ -4,6 +4,8 @@ import type { TurnAction } from './actions'
 import type { ClarifyOption } from '@/lib/bot-llm/ambiguity'
 import type { UnifiedExtraction } from '@/lib/bot-llm/types'
 import type { ClarifyContextState } from '@/lib/bot-llm/clarify-context'
+import type { MatchVoucherCandidate } from '@/lib/facbal/client'
+import type { VoucherConfirmMarker } from '@/lib/ai/voucher-context'
 
 function extraction(overrides: Partial<UnifiedExtraction> = {}): UnifiedExtraction {
   return {
@@ -234,6 +236,156 @@ describe('planTurn voucher texto / fallback', () => {
   it('media sin texto y sin voucher → fallback de media', () => {
     const p = planTurn(state({ messageType: 'sticker', inboundText: '', extraction: null }))
     expect(kinds(p.actions)).toEqual(['reply_text'])
+  })
+})
+
+// ─── Confirmación de voucher vencida ("sí" huérfano) ───
+
+function cand(overrides: Partial<MatchVoucherCandidate> = {}): MatchVoucherCandidate {
+  return {
+    invoice_id: 11043,
+    numero_factura: 'F-11043',
+    cliente_nombre: 'Marcelo',
+    cliente_telefono: '',
+    saldo_pendiente: 158000,
+    total: 158000,
+    fecha: '2026-11-01',
+    score: 0.475,
+    ...overrides,
+  }
+}
+
+function marker(overrides: Partial<VoucherConfirmMarker> = {}): VoucherConfirmMarker {
+  return {
+    invoiceId: 11043,
+    numero: 'F-11043',
+    cliente: 'Marcelo',
+    monto: 158000,
+    askedAt: Date.now() - 40 * 60 * 1000,
+    ...overrides,
+  }
+}
+
+describe('planTurn — confirmación de voucher vencida', () => {
+  it('"sí" huérfano → respuesta determinística, nunca el agente LLM', () => {
+    const p = planTurn(
+      state({
+        inboundText: 'sí',
+        extraction: extraction({ intent: 'otro', confianza: 'alta' }),
+        voucherConfirmMarker: marker(),
+      }),
+    )
+    expect(p.dispatchedTo).toBe('voucher')
+    expect(p.dispatchReason).toBe('voucher_confirm_expired')
+    expect(kinds(p.actions)).toEqual(['clear_voucher_confirm', 'reply_text'])
+    expect(kinds(p.actions)).not.toContain('run_assistant')
+    const reply = p.actions.find((a) => a.kind === 'reply_text')
+    if (reply?.kind === 'reply_text') expect(reply.text).toContain('ya no está activa')
+  })
+
+  it('"cancelar" huérfano → aclara que no se registró nada', () => {
+    const p = planTurn(
+      state({ inboundText: 'cancelar', extraction: extraction({ intent: 'otro' }), voucherConfirmMarker: marker() }),
+    )
+    expect(p.dispatchReason).toBe('voucher_confirm_expired')
+    const reply = p.actions.find((a) => a.kind === 'reply_text')
+    if (reply?.kind === 'reply_text') expect(reply.text).toContain('no registré ningún pago')
+  })
+
+  it('una letra huérfana (A/B/C) también se intercepta', () => {
+    const p = planTurn(
+      state({ inboundText: 'A', extraction: extraction({ intent: 'otro' }), voucherConfirmMarker: marker() }),
+    )
+    expect(p.dispatchReason).toBe('voucher_confirm_expired')
+    expect(kinds(p.actions)).not.toContain('run_assistant')
+  })
+
+  it('marca vencida (>24 h) → no intercepta y el flujo normal decide', () => {
+    const p = planTurn(
+      state({
+        inboundText: 'sí',
+        extraction: extraction({ intent: 'otro', confianza: 'alta' }),
+        voucherConfirmMarker: marker({ askedAt: Date.now() - 25 * 60 * 60 * 1000 }),
+      }),
+    )
+    expect(p.dispatchReason).not.toBe('voucher_confirm_expired')
+    expect(p.dispatchedTo).toBe('assistant')
+  })
+
+  it('sin marca → el "sí" sigue su flujo normal (no se secuestra)', () => {
+    const p = planTurn(
+      state({ inboundText: 'sí', extraction: extraction({ intent: 'otro', confianza: 'alta' }) }),
+    )
+    expect(p.dispatchReason).not.toBe('voucher_confirm_expired')
+    expect(p.dispatchedTo).toBe('assistant')
+  })
+
+  it('con pending vivo el "sí" va al voucher (la marca no pisa al pending)', () => {
+    const p = planTurn(
+      state({
+        inboundText: 'sí',
+        extraction: extraction({ intent: 'otro', confianza: 'alta' }),
+        hasPendingVoucher: true,
+        voucherCandidates: [cand()],
+        voucherConfirmMarker: marker(),
+      }),
+    )
+    expect(p.dispatchReason).not.toBe('voucher_confirm_expired')
+    expect(kinds(p.actions)).toContain('run_voucher_message_text')
+  })
+
+  it('otro texto con marca fresca no se intercepta (sólo sí/no y letras)', () => {
+    const p = planTurn(
+      state({
+        inboundText: 'gracias',
+        extraction: extraction({ intent: 'otro', confianza: 'alta' }),
+        voucherConfirmMarker: marker(),
+      }),
+    )
+    expect(p.dispatchReason).not.toBe('voucher_confirm_expired')
+    expect(p.dispatchedTo).toBe('assistant')
+  })
+
+  it('pending viejo: "gracias" no se le pasa al pipeline (no secuestra textos 24 h)', () => {
+    const p = planTurn(
+      state({
+        inboundText: 'gracias',
+        extraction: extraction({ intent: 'otro', confianza: 'alta' }),
+        hasPendingVoucher: true,
+        voucherCandidates: [cand()],
+        voucherPendingStale: true,
+      }),
+    )
+    expect(kinds(p.actions)).not.toContain('run_voucher_message_text')
+    expect(kinds(p.actions)).toContain('run_assistant')
+  })
+
+  it('pending viejo: la respuesta a la lista (letra/sí) sí va al pipeline', () => {
+    const p = planTurn(
+      state({
+        inboundText: 'A',
+        extraction: extraction({ intent: 'otro', confianza: 'alta' }),
+        hasPendingVoucher: true,
+        voucherCandidates: [cand()],
+        voucherPendingStale: true,
+      }),
+    )
+    expect(kinds(p.actions)).toContain('run_voucher_message_text')
+    expect(kinds(p.actions)).not.toContain('run_assistant')
+  })
+
+  it('pending fresco: el comportamiento de siempre (cualquier texto corto va al voucher)', () => {
+    const p = planTurn(
+      state({
+        inboundText: 'gracias',
+        extraction: extraction({ intent: 'otro', confianza: 'alta' }),
+        hasPendingVoucher: true,
+        voucherCandidates: [cand()],
+        voucherPendingStale: false,
+      }),
+    )
+    expect(kinds(p.actions)).toContain('run_voucher_message_text')
+    expect(kinds(p.actions)).not.toContain('run_assistant')
   })
 })
 

@@ -1,13 +1,20 @@
 import type { BotIntent, UnifiedExtraction } from '@/lib/bot-llm/types'
 import type { ClarifyContextState } from '@/lib/bot-llm/clarify-context'
-import type { AwaitingClientMatch } from '@/lib/ai/voucher-context'
+import type { AwaitingClientMatch, VoucherConfirmMarker } from '@/lib/ai/voucher-context'
 import type { MatchVoucherCandidate } from '@/lib/facbal/client'
 import { decideDispatch } from '@/lib/bot/router'
 import { buildJevPending } from '@/lib/bot-llm/classify-jev'
 import { detectAmbiguity, matchClarifyOption } from '@/lib/bot-llm/ambiguity'
 import { resolveClarifyExtraction } from '@/lib/bot-llm/clarify-context'
 import { isVoucherClarificationReply, extractClientNameFromReply } from '@/lib/ai/voucher-pipeline'
-import { isAwaitingMatchFresh } from '@/lib/ai/voucher-context'
+import {
+  isAwaitingMatchFresh,
+  isConfirmMarkerFresh,
+  isConfirmationStyleReply,
+  isBareCancelReply,
+  VOUCHER_CONFIRM_EXPIRED_MSG,
+  VOUCHER_CONFIRM_EXPIRED_CANCEL_MSG,
+} from '@/lib/ai/voucher-context'
 import { sanitizeClientName } from '@/lib/ai/voucher-matching'
 import { parseMontoSafe } from '@/lib/bot-llm/sanitize'
 import type { BotVocabulary } from '@/lib/catalog/vocabulary'
@@ -42,6 +49,19 @@ export interface TurnState {
   clarify: { state: ClarifyContextState; expired: boolean } | null
   /** Follow-up "no encontré facturas para X": el próximo mensaje puede ser el monto o el nombre. */
   voucherAwaitingMatch?: AwaitingClientMatch | null
+  /**
+   * Marca de "confirmación de voucher pedida" (¿Es esa? / ¿Confirmás?). Si el
+   * pending venció y llega un sí/no, el motor responde en texto en vez de
+   * dejar el mensaje en el agente LLM (ver `voucher-context.ts`).
+   */
+  voucherConfirmMarker?: VoucherConfirmMarker | null
+  /**
+   * Todos los pendientes de voucher superaron `VOUCHER_CONFIRM_FRESH_MS`
+   * (30 min). Si es true, sólo lo que parece una respuesta real (letra/sí/
+   * nombre) se le pasa al pipeline; el resto fluye normal para no secuestrar
+   * textos durante las 24 h que vive el pending.
+   */
+  voucherPendingStale?: boolean
   hasPendingExpense: boolean
   hasPendingAttendance: boolean
   hasPendingVoucher: boolean
@@ -252,8 +272,39 @@ export function planTurn(state: TurnState, options: PlanTurnOptions = {}): TurnP
     }
   }
 
+  // ── "sí" huérfano a una confirmación de voucher vencida ──
+  // El pending ya venció (o se limpió) pero el usuario contesta el sí/letra
+  // que le pedimos. Sin esto el mensaje cae al agente LLM: no tiene tool de
+  // voucher y termina contestando "Tomo el pago…" sin registrar nada
+  // (incidente 2026-11-03, decisiones-y-gotchas.md §15).
+  let orphanConfirmHandled = false
+  if (
+    botAllowed &&
+    !awaitingHandled &&
+    !flowConsumed &&
+    !interactiveReplyId &&
+    !clarifyLoad &&
+    inboundText.trim() &&
+    isConfirmationStyleReply(inboundText) &&
+    isConfirmMarkerFresh(state.voucherConfirmMarker) &&
+    !hasPendingVoucher &&
+    !hasPendingExpense &&
+    !hasPendingAttendance &&
+    !hasPendingOrder
+  ) {
+    actions.push({ kind: 'clear_voucher_confirm' })
+    actions.push({
+      kind: 'reply_text',
+      text: isBareCancelReply(inboundText)
+        ? VOUCHER_CONFIRM_EXPIRED_CANCEL_MSG
+        : VOUCHER_CONFIRM_EXPIRED_MSG,
+    })
+    responded = true
+    orphanConfirmHandled = true
+  }
+
   // ── CLARIFY (preguntar ante ambigüedad y resolver) ──
-  if (!awaitingHandled && botAllowed && !flowConsumed && (inboundText.trim() || interactiveReplyId)) {
+  if (!awaitingHandled && !orphanConfirmHandled && botAllowed && !flowConsumed && (inboundText.trim() || interactiveReplyId)) {
     if (clarifyLoad?.expired) {
       actions.push({ kind: 'clear_context', domain: 'clarify' })
       actions.push({ kind: 'reply_text', text: EXPIRED_MSG })
@@ -329,7 +380,9 @@ export function planTurn(state: TurnState, options: PlanTurnOptions = {}): TurnP
     ? { dispatchedTo: 'none' as const, dispatchReason: 'none' as const }
     : awaitingHandled
       ? { dispatchedTo: 'voucher' as const, dispatchReason: 'voucher_awaiting_match' as const }
-      : clarifyHandled
+      : orphanConfirmHandled
+        ? { dispatchedTo: 'voucher' as const, dispatchReason: 'voucher_confirm_expired' as const }
+        : clarifyHandled
         ? {
             dispatchedTo: 'clarify' as const,
             dispatchReason: clarifyReason as 'clarify_ask' | 'clarify_reask' | 'clarify_expired' | 'clarify_cancelled',
@@ -378,7 +431,12 @@ export function planTurn(state: TurnState, options: PlanTurnOptions = {}): TurnP
       responded = true
       break
     case 'assistant':
-      if (!hasPendingVoucher) {
+      // Con un pending de voucher vivo el asistente calla (lo responde el
+      // pipeline). Exception: si el pending está viejo Y el mensaje no parece
+      // una respuesta a la lista, el asistente sí puede contestar.
+      const looksLikeVoucherReply =
+        hasPendingVoucher && isVoucherClarificationReply(inboundText, voucherCandidates)
+      if (!hasPendingVoucher || (state.voucherPendingStale && !looksLikeVoucherReply)) {
         if (state.captionIsForcedVoucher) {
           // La imagen la maneja el voucher (forcedCaption); el asistente calla.
           responded = true
@@ -401,7 +459,7 @@ export function planTurn(state: TurnState, options: PlanTurnOptions = {}): TurnP
   // caption es contexto de ESA pieza, no un voucher de texto aparte: procesarlo
   // acá duplicaba la extracción (dos filas para el mismo message_id) y el pago
   // podía registrarse dos veces. Ver docs/bots/decisiones-y-gotchas.md §11.1.
-  if (botAllowed && !clarifyHandled && !mediaConsumedByVoucher && !awaitingHandled) {
+  if (botAllowed && !clarifyHandled && !mediaConsumedByVoucher && !awaitingHandled && !orphanConfirmHandled) {
     const montoVoucherText = extraction?.monto ?? null
     const metodoVoucherText =
       extraction?.metodo_pago === 'efectivo' || (!extraction?.metodo_pago && inboundText.toLowerCase().includes('efectivo'))
@@ -444,11 +502,14 @@ export function planTurn(state: TurnState, options: PlanTurnOptions = {}): TurnP
           extraction?.intent === 'asistencia_llegada' ||
           extraction?.intent === 'asistencia_salida' ||
           extraction?.intent === 'asistencia_estado')
-      if (looksLikeReply || !strongOrder) {
+      if (looksLikeReply || (!strongOrder && !state.voucherPendingStale)) {
         actions.push({ kind: 'run_voucher_message_text', text: inboundText })
         responded = true
       }
       // else: orden nueva con intent fuerte → el pending se mantiene.
+      // Con pending viejo y un texto que no parece respuesta ("gracias"), el
+      // pipeline no se entera: si no, durante las 24 h de TTL le respondería
+      // "No entendimos tu respuesta" a cualquier mensaje.
     } else if (!flowConsumed && !interactiveReplyId && inboundText.trim() && !hasPendingVoucher) {
       const strongOrder =
         (extraction?.confianza === 'alta' || extraction?.confianza === 'media') &&

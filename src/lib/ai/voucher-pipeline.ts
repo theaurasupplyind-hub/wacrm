@@ -3,7 +3,7 @@ import { engineSendText, engineSendInteractiveButtons } from '@/lib/flows/meta-s
 import { supabaseAdmin } from '@/lib/ai/admin-client'
 import { extractVoucherData } from './voucher-extraction'
 import { type MatchStatus, findExactClientSumMatches, montoDistance, NAME_MATCH_THRESHOLD, getMontoTolerancia, sanitizeClientName, pickStickyExact, captionMatchesClient, preferByCaption, isNameMatch, isStrongNameMatch, selectNameCandidates } from './voucher-matching'
-import { loadVoucherContext, addPendingVoucher, removePendingVoucher, clearVoucherContext, consumePendingText, saveAwaitingMatch, clearAwaitingMatch } from './voucher-context'
+import { loadVoucherContext, addPendingVoucher, removePendingVoucher, clearVoucherContext, consumePendingText, saveAwaitingMatch, clearAwaitingMatch, VOUCHER_CONFIRM_FRESH_MS } from './voucher-context'
 import {
   matchVoucherByName,
   createVoucherReview,
@@ -271,6 +271,53 @@ function interpretMultiInvoiceResponse(
   return []
 }
 
+/**
+ * Revalida que la factura siga pendiente con el MISMO saldo antes de honrar
+ * una confirmación vieja (pending con `createdAt` mayor a
+ * `VOUCHER_CONFIRM_FRESH_MS`).
+ *
+ * Motivo: el TTL del pending se subió a 24 h para que "sí" tarde no caiga al
+ * agente LLM, pero un pending viejo no puede pagar a ciegas — la factura pudo
+ * haberse pagado o haber cambiado de saldo entre la pregunta y la respuesta.
+ *
+ * Devuelve `null` si sigue válida; si no, el motivo por el que NO se debe pagar.
+ * Si FacBal falla tampoco se paga: mejor pedir de nuevo el comprobante que
+ * arriesgar un pago duplicado.
+ */
+async function revalidateStaleInvoice(
+  invoiceId: number,
+  expectedSaldo: number,
+  clientName: string | null,
+): Promise<string | null> {
+  try {
+    const res = await matchVoucherByName({
+      nombre_cliente: clientName,
+      nombre_origen: null,
+      nombre_destino: null,
+      cbu_destino: null,
+      cuit_destino: null,
+      monto: expectedSaldo,
+      // Búsqueda ancha (3% o $50) para ENCONTRAR la factura; la decisión se
+      // toma con la comparación exacta de abajo.
+      tolerancia: getMontoTolerancia(expectedSaldo),
+      timeoutMs: 15_000,
+    })
+    const found = (res.invoice_candidates || []).find((c) => c.invoice_id === invoiceId)
+    if (!found) return 'ya no figura pendiente en el sistema'
+    if (Math.abs(found.saldo_pendiente - expectedSaldo) > 0.01) {
+      return `el saldo cambió (ahora ${formatMonto(found.saldo_pendiente)})`
+    }
+    return null
+  } catch (err) {
+    console.error(
+      '[voucher] revalidate failed invoice=%s:',
+      invoiceId,
+      err instanceof Error ? err.message : String(err),
+    )
+    return 'no pudimos verificarla en el sistema'
+  }
+}
+
 export async function processVoucherMessage(args: PipelineArgs): Promise<void> {
   const { message, accessToken, accountId, userId, contactId, conversationId } = args
   const normalizedPhone = message.from
@@ -319,6 +366,13 @@ export async function processVoucherMessage(args: PipelineArgs): Promise<void> {
     const userText = message.text || ''
     console.log('[voucher] User reply to clarification: "%s" (pending msg=%s multiInvoice=%s)', userText, pendingItem.sourceMessageId, pendingItem.multiInvoice)
 
+    // Confirmación tardía: el pending vive hasta 24 h (para que un "sí" no
+    // caiga al agente LLM), pero un pending viejo no paga a ciegas. Pasados
+    // los 30 min frescos se revalida la factura en FacBal antes de registrar.
+    const askedAt = pendingItem.createdAt ?? 0
+    const ageMs = askedAt > 0 ? Date.now() - askedAt : 0
+    const staleConfirm = ageMs > VOUCHER_CONFIRM_FRESH_MS
+
     // "no" / "cancelar" anula el pending en vez de repreguntar en loop.
     if (isCancelReply(userText)) {
       await removePendingVoucher(db, conversationId, pendingItem.sourceMessageId)
@@ -329,6 +383,25 @@ export async function processVoucherMessage(args: PipelineArgs): Promise<void> {
     if (pendingItem.multiInvoice) {
       const selected = interpretMultiInvoiceResponse(userText, pendingItem.candidates)
       if (selected.length > 0) {
+        if (staleConfirm) {
+          const problems: string[] = []
+          for (const inv of selected) {
+            const reason = await revalidateStaleInvoice(
+              inv.invoice_id,
+              inv.saldo_pendiente,
+              inv.cliente_nombre,
+            )
+            if (reason) problems.push(`Factura ${inv.numero_factura}: ${reason}`)
+          }
+          if (problems.length > 0) {
+            await removePendingVoucher(db, conversationId, pendingItem.sourceMessageId)
+            await notify({
+              ...sendCtx,
+              text: `Esa confirmación ya no se puede aplicar:\n${problems.join('\n')}\nReenviá el comprobante y lo revisamos de nuevo.`,
+            })
+            return
+          }
+        }
         await removePendingVoucher(db, conversationId, pendingItem.sourceMessageId)
         const fechaPago = normalizeDate(pendingItem.extraction.fecha)
         const metodoPendiente = methodFromMimeType(pendingItem.mediaMimeType)
@@ -531,9 +604,27 @@ export async function processVoucherMessage(args: PipelineArgs): Promise<void> {
       return
     }
     if (chosen) {
+      const montoPago = pendingItem.extraction.monto ?? chosen.saldo_pendiente
+
+      // Confirmación tardía: revalidar antes de pagar (ver revalidateStaleInvoice).
+      if (staleConfirm) {
+        const reason = await revalidateStaleInvoice(
+          chosen.invoice_id,
+          chosen.saldo_pendiente,
+          chosen.cliente_nombre,
+        )
+        if (reason) {
+          await removePendingVoucher(db, conversationId, pendingItem.sourceMessageId)
+          await notify({
+            ...sendCtx,
+            text: `Esa confirmación ya no se puede aplicar: la factura ${chosen.numero_factura} ${reason}. Reenviá el comprobante y lo revisamos de nuevo.`,
+          })
+          return
+        }
+      }
+
       await removePendingVoucher(db, conversationId, pendingItem.sourceMessageId)
 
-      const montoPago = pendingItem.extraction.monto ?? chosen.saldo_pendiente
       // Los pendientes de voucher por texto ("Jo pago en efectivo", "Jo pago
       // en transferencia a Jorge") conservan su método tras la A/B.
       const metodoPendiente = methodFromMimeType(pendingItem.mediaMimeType)

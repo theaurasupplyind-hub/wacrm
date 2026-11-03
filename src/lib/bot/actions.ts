@@ -29,6 +29,8 @@ export type TurnAction =
   | { kind: 'clear_context'; domain: ContextDomain }
   /** Limpia el follow-up "no encontré facturas para X" (nombre/monto). */
   | { kind: 'clear_voucher_awaiting' }
+  /** Limpia la marca de "confirmación de voucher pedida" (¿Es esa? / ¿Confirmás?). */
+  | { kind: 'clear_voucher_confirm' }
   | { kind: 'save_clarify'; state: ClarifyContextState }
   | {
       kind: 'run_expense'

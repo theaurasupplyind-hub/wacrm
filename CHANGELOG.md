@@ -48,6 +48,16 @@ and polish.
   → Cesar Detalles). El score de nombre queda en
   `debugInfo.decision.nameScore` para auditar. El path de **texto** sigue
   confirmando nombre débil y transferencia. Ver `docs/bots/decisiones-y-gotchas.md` §14.
+- **"Sí" tardío a una confirmación de voucher.** El pending vencía a los
+  30 minutos y, sin él, el mensaje caía al agente LLM, que contestaba
+  *"Tomo el pago…"* sin registrar nada. Ahora el pending vive **24 h**; entre
+  30 min y 24 h se **revalida la factura en FacBal** antes de pagar (si cambió
+  o ya no está pendiente, no paga y explica); si venció, el motor responde en
+  texto (*"Esa confirmación ya no está activa…"*) usando
+  `conversations.voucher_confirm_marker`. Además el guard del agente bloquea
+  *"Tomo el pago"* / *"registré el pago"* sin tool de escritura, y un pending
+  viejo ya no secuestra textos normales ("gracias") durante las 24 h.
+  Ver `docs/bots/decisiones-y-gotchas.md` §15.
 
 ### Migrations
 
@@ -57,6 +67,10 @@ and polish.
   (jsonb). Necesaria para el fallback/reintento; sin ella el webhook sigue
   funcionando (el fallback por `handled:false` opera igual, sin detección de
   reintento).
+- `057_voucher_confirm_marker.sql` — agrega `conversations.voucher_confirm_marker`
+  (jsonb). Necesaria para responder en texto un "sí" a una confirmación de
+  voucher vencida; sin ella el webhook sigue funcionando (el guard del agente
+  cubre el caso).
 
 ### Docs
 
@@ -64,8 +78,10 @@ and polish.
   confirmación y follow-up), `docs/bots/architecture.md` (migración 056 y
   fallback), `docs/bots/assistant-agent.md` (fallback y reintento) y
   `docs/bots/decisiones-y-gotchas.md` §6/§7/§13 (G7 e incidente 2026-10-29).
-- `docs/bots/vouchers.md` y `docs/voucher-flow.md` (decisión de imagen) y
-  `docs/bots/decisiones-y-gotchas.md` §14 (gate de nombre revertido).
+- `docs/bots/vouchers.md` y `docs/voucher-flow.md` (decisión de imagen y
+  confirmación tardía), `docs/bots/architecture.md` (migración 057) y
+  `docs/bots/decisiones-y-gotchas.md` §14/§15 (gate de nombre revertido y
+  "sí" tardío).
 
 ## [0.7.0] — 2026-07-02
 
