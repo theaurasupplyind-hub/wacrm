@@ -346,3 +346,39 @@ Conversación real `05fe8f78-ecc9-490e-aee8-e9613e9ec60b`:
   cubre el caso sin tabla de alias. Si se repite, agregar `client_aliases`.
 
 Origen: incidente 2026-10-29 (logs `router_logs` / `voucher_extractions`).
+
+## 14. Regresión 2026-11-03: gate de nombre en la decisión de imagen
+
+`17ea74c` (29/10) agregó una compuerta en la decisión final del pipeline de
+imagen/PDF: con **UNA** sola factura `single` de saldo exacto, si el nombre
+extraído no llegaba a `score >= 0.5`, quedaba en `ambiguous` y preguntaba
+*"El nombre ... no coincide exactamente..."*.
+
+**Casos reales (WhatsApp):**
+
+| Comprobante | Factura | Saldo | Score nombre | Resultado |
+|---|---|---|---|---|
+| MARCELO EDUARDO LOPEZ ROGER (Galicia) | F-11043 · Marcelo | $158.000 | 0.475 | preguntaba |
+| Cesar Adolfo Gutierrez Vasquez (MP) → Estacion De Servicio O3 Srl | F-11029 · Cesar Detalles | $581.000 | < 0.5 | preguntaba |
+
+Ambos eran pagos válidos (el destino es un proveedor del taller y el pago
+directo cancela la factura del cliente). Antes de `17ea74c` el pipeline los
+pagaba directo.
+
+**Fix (2026-11-03):** se revirtió la compuerta. En imagen/PDF,
+`pool == 1` + `entry.type == 'single'` → `matched` directo; el nombre es
+pista, no veto. El score queda en `debugInfo.decision.nameScore` para auditar.
+
+**Qué sigue preguntando:** 2+ opciones (A/B/C), suma de facturas
+(`multi_invoice`), sin candidatos (`no_match`) y monto no exacto (Fase 5).
+
+**Tradeoff asumido:** un comprobante de terceros con el mismo monto exacto que
+la única factura pendiente se paga sin confirmar (comportamiento previo a
+`17ea74c`). Si aparecen pagos ajenos, revisar `debugInfo.decision.nameScore`
+en `/voucher-debug`.
+
+**No se tocó:** el path de **texto** (`processVoucherText`) mantiene la
+confirmación para nombre débil y para transferencia; el voucher sigue fuera
+del agente.
+
+Origen: casos Marcelo/Cesar (WhatsApp, 2026-11-03) + regresión `17ea74c`.

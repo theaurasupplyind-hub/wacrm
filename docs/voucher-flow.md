@@ -68,16 +68,20 @@ decision function**; the logic lives in `processVoucherImage` /
 |------|------|--------|
 | 0 entries | Delegate to phase 5 (wide search) | — |
 | 1 `single`, no name extracted | Single candidate, no contradiction | `matched` |
-| 1 `single`, name extracted and matches | — | `matched` |
-| 1 `single`, name extracted and does NOT match | `name_mismatch` | `ambiguous` |
-| 1 `single`, weak name (score < 0.5 but prefix/token match) | confirm client/invoice | `ambiguous` |
+| 1 `single`, name extracted (match or mismatch) | Name is a hint, not a veto (image/PDF) | `matched` |
+| 1 `single`, weak name (score < 0.5, text path only) | confirm client/invoice | `ambiguous` |
 | 1 `single`, no name but amount (text path) | confirm client/invoice | `ambiguous` |
 | 1 `sum` | Confirm paying several invoices | `multi_invoice` |
 | 2+ entries | Phase 4 filters by name score; if 1 remains → `matched`/`multi_invoice`, else ask | `ambiguous` |
 
 > In the **text path**, "no name but amount" does not pay directly: it confirms
-> the matched client (the amount is the anchor, but identity is not corroborated).
-> **Image/PDF** keeps the historical staging/review flow.
+> the matched client (the amount is the anchor, but identity is not corroborated),
+> and a weak name (score < 0.5) also confirms.
+> **Image/PDF** (2026-11-03 revert): a single exact invoice pays directly even
+> when the receipt name does not match the system client ("Cesar Adolfo
+> Gutierrez Vasquez" vs client "Cesar Detalles"); the name score is logged in
+> `debugInfo.decision.nameScore` for audit. See
+> [`bots/decisiones-y-gotchas.md`](./bots/decisiones-y-gotchas.md) §14.
 
 ### Phase 5 — Partial payment / wide search
 Runs **only if the pool is empty** after phases 1–4. Uses `matchVoucherByName`

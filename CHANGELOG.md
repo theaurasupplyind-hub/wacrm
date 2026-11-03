@@ -38,6 +38,17 @@ and polish.
   `blocked`/`error`) para persistir `conversations.bot_last_turn`.
   `ASSISTANT_FALLBACK_WRITES=false` deja el fallback en sólo lectura.
 
+### Fixed
+
+- **Voucher de imagen/PDF: vuelve a pagar directo con una única factura
+  exacta.** Se revirtió la compuerta de nombre que agregó `17ea74c`: si el
+  pool queda con **una sola** factura de saldo exacto, se registra el pago
+  aunque el nombre del comprobante no coincida con el del cliente
+  (`MARCELO EDUARDO LOPEZ ROGER` → Marcelo, `Cesar Adolfo Gutierrez Vasquez`
+  → Cesar Detalles). El score de nombre queda en
+  `debugInfo.decision.nameScore` para auditar. El path de **texto** sigue
+  confirmando nombre débil y transferencia. Ver `docs/bots/decisiones-y-gotchas.md` §14.
+
 ### Migrations
 
 - `055_voucher_awaiting_match.sql` — agrega `conversations.voucher_awaiting_match`
@@ -53,6 +64,8 @@ and polish.
   confirmación y follow-up), `docs/bots/architecture.md` (migración 056 y
   fallback), `docs/bots/assistant-agent.md` (fallback y reintento) y
   `docs/bots/decisiones-y-gotchas.md` §6/§7/§13 (G7 e incidente 2026-10-29).
+- `docs/bots/vouchers.md` y `docs/voucher-flow.md` (decisión de imagen) y
+  `docs/bots/decisiones-y-gotchas.md` §14 (gate de nombre revertido).
 
 ## [0.7.0] — 2026-07-02
 

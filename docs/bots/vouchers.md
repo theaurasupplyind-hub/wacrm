@@ -94,7 +94,7 @@ interface PoolEntry {
 
 **Regla:** Para cada candidato, si `montoDistance(monto, saldo) === 0` AND (`score >= 0.5` **o** `isNameMatch(nombre, candidato)`), se agrega al pool como `type: 'single'`.
 
-`isStrongNameMatch(candidato)` = `score >= NAME_MATCH_THRESHOLD (0.5)`. `isNameMatch(nombre, candidato)` = match fuerte **o** coincidencia local (`captionMatchesClient`: prefijo/tokens, ej. "Ale" → "Ale Casagrande"). Un match local con score < 0.5 es **débil**: no paga solo, pide confirmación (ver "Voucher por texto").
+`isStrongNameMatch(candidato)` = `score >= NAME_MATCH_THRESHOLD (0.5)`. `isNameMatch(nombre, candidato)` = match fuerte **o** coincidencia local (`captionMatchesClient`: prefijo/tokens, ej. "Ale" → "Ale Casagrande"). Un match local con score < 0.5 es **débil**: en el path de **texto** no paga solo y pide confirmación (ver "Voucher por texto"); en **imagen/PDF** no bloquea la decisión de un `single` exacto (ver §14 de `decisiones-y-gotchas.md`).
 
 **Objetivo:** Reforzar candidatos donde el nombre extraído coincide con el cliente y el monto es exacto.
 
@@ -117,14 +117,17 @@ la lógica vive en `processVoucherImage` / `processVoucherText`.
 | Pool | Regla |
 |------|-------|
 | 0 entries | Delegar a Fase 5 (wide search) |
-| 1 entry `single`, sin nombre extraído | `matched` — único candidato, sin contradicción |
-| 1 entry `single`, con nombre extraído y **coincide** | `matched` |
-| 1 entry `single`, con nombre extraído y **NO coincide** | `ambiguous` — **name_mismatch**: preguntar confirmación |
-| 1 entry `single`, nombre **débil** (score < 0.5 pero prefijo/tokens) | `ambiguous` — confirmar cliente/factura antes de pagar |
+| 1 entry `single`, con nombre extraído (coincida o no) | `matched` — el nombre es pista, no veto (imagen/PDF) |
 | 1 entry `single`, **sin nombre** y con monto (texto) | `ambiguous` — confirmar cliente/factura antes de pagar |
 | 1 entry `sum` | `multi_invoice` — pedir confirmación |
 | 2+ entries | Fase 4 filtra por score de nombre; si queda 1 → `matched`/`multi_invoice`; si no → `ambiguous` |
 
+> **Imagen/PDF (2026-11-03):** una única factura con saldo exacto se paga
+> directo aunque el nombre del comprobante no coincida con el del cliente
+> ("Cesar Adolfo Gutierrez Vasquez" vs cliente "Cesar Detalles"). El score de
+> nombre queda en `debugInfo.decision.nameScore` para auditar, no bloquea.
+> Regresión revertida: ver [`decisiones-y-gotchas.md`](./decisiones-y-gotchas.md) §14.
+>
 > En el path de **texto**, "sin nombre pero con monto" no paga directo: confirma
 > el cliente encontrado (el monto es el ancla, pero la identidad no está
 > corroborada). En **imagen/PDF** se mantiene el flujo histórico de staging/review.
@@ -140,8 +143,10 @@ El match de nombre se resuelve con dos helpers de `voucher-matching.ts`:
 | `selectNameCandidates(nombre, cs)` | filtra `saldo_pendiente > 0` + `isNameMatch` + ordena por score | Búsqueda por nombre (texto) |
 
 Un candidato que entra solo por `captionMatchesClient` (score < 0.5) es **débil**:
-se muestra para confirmar, nunca se paga solo. El fuzzy (Jaro-Winkler) es una
-capa aparte, solo para texto sin monto (ver "Voucher por texto").
+en el path de **texto** se muestra para confirmar y nunca se paga solo; en
+**imagen/PDF** el score no bloquea si el pool queda con una única factura exacta
+(ver §14 de `decisiones-y-gotchas.md`). El fuzzy (Jaro-Winkler) es una capa
+aparte, solo para texto sin monto (ver "Voucher por texto").
 
 Prioridad de nombres extraídos: `nombre_origen` > `nombre_cliente`.
 
@@ -154,7 +159,7 @@ Prioridad de nombres extraídos: `nombre_origen` > `nombre_cliente`.
 | $1000 = MARIA + JUAN, nombre = "Maria Garcia" | 1 pasa score → `matched` MARIA |
 | $1000 = MARIA + JUAN, sin nombre extraído | `ambiguous` — listar ambas |
 | $1000 = MARIA + JUAN, nombre = "Pedro Lopez" | `ambiguous` — ninguno pasa |
-| $1000 solo MARIA, nombre = "Pedro Lopez" | `ambiguous` — name_mismatch, preguntar confirmación |
+| $1000 solo MARIA, nombre = "Pedro Lopez" | `matched` — monto único; el nombre distinto no bloquea (imagen/PDF) |
 | $1000 solo MARIA, nombre = "Maria Garcia" | `matched` |
 | $1000 solo MARIA, sin nombre | `matched` (monto único, sin contradicción) |
 
@@ -375,11 +380,11 @@ pendientes de esa conversación (pending + pendingTexts + `voucher_awaiting_matc
 | 5 | Pago menor que factura ($500 → factura $1000) | Pool vacío → Fase 5 → **ambiguous** |
 | 6 | Sin monto extraído | Fases 1–2 skip → Fase 3 (solo nombre) → si vacío, Fase 5 |
 | 7 | 2 facturas mismo monto ($1000 = MARIA y JUAN), nombre desempata | Fase 4 → decisión → **matched** al que pasa score |
-| 8 | 1 factura exacta, nombre extraído que NO coincide | pool[1] → name mismatch → **ambiguous** (pregunta confirmación) |
+| 8 | 1 factura exacta, nombre extraído que NO coincide | pool[1] → **matched** (el nombre es pista, no veto; ver §14 de `decisiones-y-gotchas.md`) |
 | 9 | Suma exacta + factura individual del mismo monto | Fase 1 + 2 → pool[2] → decisión por nombre → **ambiguous** si no desempata |
 | 10 | Usuario confirma factura en `ambiguous` | **registrarPago()** + mensaje éxito |
 | 11 | Timeout en Fase 5 | Pedir nombre al usuario |
-| 12 | Nombre corto/apodo ("Ale" → "Ale Casagrande") con score 0.35 | `isNameMatch` local → **débil** → `ambiguous` (confirmar cliente/factura) |
+| 12 | Nombre corto/apodo ("Ale" → "Ale Casagrande") con score 0.35 | `isNameMatch` local → entra al pool; si queda 1 sola exacta → **matched** (en texto, confirma) |
 | 13 | Nombre inexistente ("Martu") pero una factura de "Martina" | fuzzy Jaro-Winkler + facturas pendientes → **ambiguous** (confirmar) |
 | 14 | Monto exacto sin nombre ("me pagaron 422000") | Fase 1 → **ambiguous** (confirmar cliente) |
 | 15 | Sin match por nombre ni fuzzy | `no_match` + `voucher_awaiting_match` (pedir monto/nombre) |

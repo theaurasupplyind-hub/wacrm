@@ -700,6 +700,8 @@ export async function processVoucherMessage(args: PipelineArgs): Promise<void> {
   let matchedClienteNombre: string | null = null
   let matchedSaldoPendiente: number | null = null
   let candidates: MatchVoucherCandidate[] = []
+  /** Score de nombre de la factura auto-pagada (solo observabilidad, no veto). */
+  let decisionNameScore: number | null = null
   const allDestinationCandidates: DestinationCandidate[] = []
   let bestDest: DestinationCandidate | null = null
   let mensajeRespuesta = 'Error inesperado al procesar el comprobante.'
@@ -1255,34 +1257,26 @@ export async function processVoucherMessage(args: PipelineArgs): Promise<void> {
     } else if (candidatePool.length === 1) {
       const entry = candidatePool[0]
       if (entry.type === 'single') {
+        // 1 factura con monto exacto → se registra directo (no se pregunta).
+        // El nombre es una pista, no un veto: con UNA sola factura y saldo
+        // exacto, preguntar por el nombre no desambiga nada (los pagos de
+        // clientes vienen como "Cesar Adolfo Gutierrez Vasquez" contra un
+        // cliente "Cesar Detalles"). Se registra el score en debugInfo para
+        // auditar los auto-pagos con nombre distinto. Ver
+        // docs/bots/decisiones-y-gotchas.md §14.
         const bestInvoice = entry.invoices[0]
-        // Si el comprobante traía un nombre que NO coincide con el cliente de
-        // la factura (score débil), no se registra a ciegas: se confirma.
-        const matchedNameScore =
+        matchStatus = 'matched'
+        matchedInvoiceId = bestInvoice.invoice_id
+        matchedInvoiceNumero = bestInvoice.numero_factura
+        matchedClienteNombre = bestInvoice.cliente_nombre
+        matchedSaldoPendiente = bestInvoice.saldo_pendiente
+        candidates = entry.invoices
+        decisionNameScore =
           nameCandidates.find(c => c.invoice_id === bestInvoice.invoice_id)?.score ?? null
-        const nameStrong =
-          !hasName || (matchedNameScore != null && matchedNameScore >= NAME_MATCH_THRESHOLD)
-        if (!nameStrong) {
-          matchStatus = 'ambiguous'
-          candidates = [bestInvoice]
-          const nombreEscrito = voucher.nombre_cliente || voucher.nombre_origen || ''
-          mensajeRespuesta =
-            `Encontré la factura ${bestInvoice.numero_factura} de ${bestInvoice.cliente_nombre} por ${formatMonto(bestInvoice.saldo_pendiente)}. ` +
-            `El nombre "${nombreEscrito}" no coincide exactamente con el del sistema. ¿Es esa? Respondé "sí" para confirmar o "cancelar".`
-          console.log('[voucher-debug] Decision: ambiguous (name mismatch, invoice=%s score=%s)', bestInvoice.numero_factura, matchedNameScore)
-        } else {
-          // 1 factura con monto exacto → se registra directo (no se pregunta).
-          matchStatus = 'matched'
-          matchedInvoiceId = bestInvoice.invoice_id
-          matchedInvoiceNumero = bestInvoice.numero_factura
-          matchedClienteNombre = bestInvoice.cliente_nombre
-          matchedSaldoPendiente = bestInvoice.saldo_pendiente
-          candidates = entry.invoices
-          mensajeRespuesta = bestInvoice.cliente_nombre
-            ? `Confirmado. Pago de ${formatMonto(entry.total)} registrado para ${bestInvoice.cliente_nombre} — Factura ${bestInvoice.numero_factura}.`
-            : `Confirmado. Pago de ${formatMonto(entry.total)} registrado para la factura ${bestInvoice.numero_factura}.`
-          console.log('[voucher-debug] Decision: matched (single exact, invoice=%s)', bestInvoice.numero_factura)
-        }
+        mensajeRespuesta = bestInvoice.cliente_nombre
+          ? `Confirmado. Pago de ${formatMonto(entry.total)} registrado para ${bestInvoice.cliente_nombre} — Factura ${bestInvoice.numero_factura}.`
+          : `Confirmado. Pago de ${formatMonto(entry.total)} registrado para la factura ${bestInvoice.numero_factura}.`
+        console.log('[voucher-debug] Decision: matched (single exact, invoice=%s nameScore=%s)', bestInvoice.numero_factura, decisionNameScore)
       } else {
         matchStatus = 'multi_invoice'
         candidates = entry.invoices
@@ -1331,6 +1325,7 @@ export async function processVoucherMessage(args: PipelineArgs): Promise<void> {
         invoiceCount: e.invoices.length,
       })),
       finalStatus: matchStatus,
+      nameScore: decisionNameScore,
     }
 
     console.log('[voucher-debug] === FINAL RESULT ===')
