@@ -2,7 +2,7 @@ import { pdfToImages } from './pdf-to-images'
 
 const OPENROUTER_URL = 'https://openrouter.ai/api/v1/chat/completions'
 
-const DEFAULT_MODEL = 'google/gemini-2.5-flash'
+const DEFAULT_MODEL = 'google/gemini-3.5-flash-lite'
 const DEFAULT_TIMEOUT_MS = 60_000
 const DEFAULT_MAX_TOKENS = 8000
 

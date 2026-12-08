@@ -257,7 +257,7 @@ export async function interpretQuoteChanges(
       jsonMode: true,
       temperature: 0,
       maxTokens: 200,
-      model: process.env.ORDER_MODEL || 'google/gemini-2.5-flash',
+      model: process.env.ORDER_MODEL || 'google/gemini-3.5-flash-lite',
     })
     const block = res.text.match(/\{[\s\S]*\}/)
     if (!block) return NONE

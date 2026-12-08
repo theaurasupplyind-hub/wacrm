@@ -44,7 +44,7 @@ describe('parseOrder — modelo y "libre" (Fase 3/4)', () => {
     ai.callOpenRouter.mockReset()
   })
 
-  it('usa gemini-2.5-flash por default (no flash-lite) y propaga "libre"', async () => {
+  it('usa gemini-3.5-flash-lite por default y propaga "libre"', async () => {
     delete process.env.ORDER_MODEL
     ai.callOpenRouter.mockResolvedValueOnce({
       text: JSON.stringify({
@@ -54,7 +54,7 @@ describe('parseOrder — modelo y "libre" (Fase 3/4)', () => {
     })
     const r = await parseOrder('y un Bastidor de Muestra con Fibro')
     expect(ai.callOpenRouter).toHaveBeenCalledWith(
-      expect.objectContaining({ model: 'google/gemini-2.5-flash' }),
+      expect.objectContaining({ model: 'google/gemini-3.5-flash-lite' }),
     )
     expect(r.items[0].libre).toBe(true)
   })

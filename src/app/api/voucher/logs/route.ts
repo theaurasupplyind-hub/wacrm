@@ -33,7 +33,7 @@ export async function GET() {
 
     // Check environment
     const envStatus = {
-      VOUCHER_AI_MODEL: process.env.VOUCHER_AI_MODEL || 'google/gemini-2.5-flash (default)',
+      VOUCHER_AI_MODEL: process.env.VOUCHER_AI_MODEL || 'google/gemini-3.5-flash-lite (default)',
       OPENROUTER_API_KEY: process.env.OPENROUTER_API_KEY ? 'configurada' : 'NO CONFIGURADA',
       FACBAL_API_URL: process.env.FACBAL_API_URL || 'NO CONFIGURADA',
       FACBAL_API_KEY: process.env.FACBAL_API_KEY ? 'configurada' : 'NO CONFIGURADA',

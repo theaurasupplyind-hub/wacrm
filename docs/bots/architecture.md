@@ -133,7 +133,7 @@ pipeline activo.
 | Archivo | Rol |
 |---------|-----|
 | `src/lib/ai/voucher-pipeline.ts` | Orquestador: descarga media → extracción → fases → decisión → staging → pago |
-| `src/lib/ai/voucher-extraction.ts` | OpenRouter multimodal (`google/gemini-2.5-flash`) → JSON estructurado |
+| `src/lib/ai/voucher-extraction.ts` | OpenRouter multimodal (`google/gemini-3.5-flash-lite`) → JSON estructurado |
 | `src/lib/ai/voucher-matching.ts` | Helpers: `montoDistance`, `findExactClientSumMatches`, thresholds, `isNameMatch` / `isStrongNameMatch` / `selectNameCandidates` |
 | `src/lib/text/similarity.ts` | Jaro-Winkler para sugerencias fuzzy de clientes |
 | `src/lib/ai/voucher-context.ts` | Estado multi-turn en `conversations.voucher_context` + `voucher_awaiting_match` |
@@ -145,7 +145,7 @@ pipeline activo.
 | Variable | Requerida | Default | Uso |
 |----------|-----------|---------|-----|
 | `OPENROUTER_API_KEY` | Sí | — | Extracción IA |
-| `VOUCHER_AI_MODEL` | No | `google/gemini-2.5-flash` | Override del modelo |
+| `VOUCHER_AI_MODEL` | No | `google/gemini-3.5-flash-lite` | Override del modelo |
 | `FACBAL_API_URL` | Sí | — | backend_gal |
 | `FACBAL_API_KEY` | Sí | — | Header `X-API-Key` |
 
@@ -401,7 +401,7 @@ una `write`.
 | `EXTRACTOR_MODEL` | Extracción/ruteo | `google/gemini-2.5-flash-lite` |
 | `ASSISTANT_MODEL` | Agente y redacción | default de `openrouter.ts`: `google/gemini-2.5-flash-lite` |
 | `ASSISTANT_TOOLS_ENABLED` | Desactiva el loop si vale `false` | Habilitado si no vale `false` |
-| `VOUCHER_AI_MODEL` | Extracción multimodal de vouchers/gastos | `google/gemini-2.5-flash` |
+| `VOUCHER_AI_MODEL` | Extracción multimodal de vouchers/gastos | `google/gemini-3.5-flash-lite` |
 
 **Piloto pendiente:** probar `deepseek/deepseek-v4.1-flash` por OpenRouter en
 `ASSISTANT_MODEL` y `EXTRACTOR_MODEL`; mantener `VOUCHER_AI_MODEL` en Gemini
@@ -478,7 +478,7 @@ y el cliente `src/lib/facbal/client.ts`.
 |---------|-----------|--------|-----------|
 | Extractor/ruteo del bot interno | OpenRouter (`EXTRACTOR_MODEL`) | `google/gemini-2.5-flash-lite` por defecto | Intent + campos estructurados |
 | Agente conversacional | OpenRouter (`ASSISTANT_MODEL`) | `google/gemini-2.5-flash-lite` por defecto | Selección de herramientas + respuesta |
-| Voucher / extracción multimodal de gasto | OpenRouter (`VOUCHER_AI_MODEL`) | `google/gemini-2.5-flash` | Imagen/PDF |
+| Voucher / extracción multimodal de gasto | OpenRouter (`VOUCHER_AI_MODEL`) | `google/gemini-3.5-flash-lite` | Imagen/PDF |
 | Transcripción de audio | OpenRouter | `openai/whisper-1` | Transcripción cuando aplica |
 | AI Auto-Reply | OpenAI/Anthropic | Configurable por cuenta | Respuestas automáticas |
 

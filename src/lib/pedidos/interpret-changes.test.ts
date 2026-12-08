@@ -217,7 +217,7 @@ describe('interpretQuoteChanges — modelo (bug: flash-lite alucinaba rename)', 
     else process.env.EXTRACTOR_MODEL = prevExtractor
   })
 
-  it('por defecto usa google/gemini-2.5-flash (NO cae al flash-lite del extractor)', async () => {
+  it('por defecto usa google/gemini-3.5-flash-lite (NO cae al flash-lite del extractor)', async () => {
     ai.callOpenRouter.mockResolvedValueOnce({ text: JSON.stringify({ none: true }) })
     const res = await interpretQuoteChanges(
       'Con lienzo:\n240x120cm (x8)\n60x120cm (x2)\n\ny un Bastidor de Muestra con Fibro',
@@ -225,7 +225,7 @@ describe('interpretQuoteChanges — modelo (bug: flash-lite alucinaba rename)', 
     )
     expect(res).toEqual({ kind: 'none' })
     expect(ai.callOpenRouter).toHaveBeenCalledWith(
-      expect.objectContaining({ model: 'google/gemini-2.5-flash' }),
+      expect.objectContaining({ model: 'google/gemini-3.5-flash-lite' }),
     )
   })
 
@@ -243,7 +243,7 @@ describe('interpretQuoteChanges — modelo (bug: flash-lite alucinaba rename)', 
     ai.callOpenRouter.mockResolvedValueOnce({ text: JSON.stringify({ none: true }) })
     await interpretQuoteChanges('algo', [{ n: 1, descripcion: 'X', cantidad: 1, precio: 1 }])
     expect(ai.callOpenRouter).toHaveBeenCalledWith(
-      expect.objectContaining({ model: 'google/gemini-2.5-flash' }),
+      expect.objectContaining({ model: 'google/gemini-3.5-flash-lite' }),
     )
   })
 })

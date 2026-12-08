@@ -61,7 +61,7 @@ const DEFAULT_TIMEOUT_MS = 60_000
 
 function resolveModel(): string {
   const env = process.env.VOUCHER_AI_MODEL
-  return env && env.trim() ? env.trim() : 'google/gemini-2.5-flash'
+  return env && env.trim() ? env.trim() : 'google/gemini-3.5-flash-lite'
 }
 
 function resolveApiKey(): string {

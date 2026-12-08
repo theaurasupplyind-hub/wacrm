@@ -431,7 +431,7 @@ pendientes de esa conversación (pending + pendingTexts + `voucher_awaiting_matc
 
 ## Extracción IA (input al matching)
 
-Modelo: `google/gemini-2.5-flash` vía OpenRouter (`VOUCHER_AI_MODEL` override).
+Modelo: `google/gemini-3.5-flash-lite` vía OpenRouter (`VOUCHER_AI_MODEL` override).
 
 Campos usados en matching:
 

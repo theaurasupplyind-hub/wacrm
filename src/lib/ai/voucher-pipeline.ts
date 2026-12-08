@@ -805,7 +805,7 @@ export async function processVoucherMessage(args: PipelineArgs): Promise<void> {
   }
 
   try {
-    console.log('[voucher] Calling OpenRouter model=%s', process.env.VOUCHER_AI_MODEL || 'google/gemini-2.5-flash')
+    console.log('[voucher] Calling OpenRouter model=%s', process.env.VOUCHER_AI_MODEL || 'google/gemini-3.5-flash-lite')
     const voucher = await extractVoucherData({
       base64: mediaBase64,
       mimeType,

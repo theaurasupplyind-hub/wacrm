@@ -431,3 +431,27 @@ pago").
 
 Origen: WhatsApp 2026-11-03 (pagos de Marcelo $158.000 y Cesar $581.000
 confirmados tarde) + TTL de 30 min introducido en `bacc20e` (2026-09-28).
+
+## 16. Incidente 2026-12-08: baja de `gemini-2.5-flash` (404 OpenRouter)
+
+Todos los comprobantes (imagen y PDF) fallaban con el mensaje genérico
+*"Gracias por tu comprobante. No pudimos leerlo automáticamente."* y en
+`/voucher-debug` / `voucher_extractions.error_message`:
+
+`Extraction: OpenRouter respondió con error 404: google/gemini-2.5-flash
+is no longer available on OpenRouter: no provider serves this model anymore.`
+
+**Causa:** Google dio de baja `gemini-2.5-flash` el 01/12/2026. El default de
+`VOUCHER_AI_MODEL` (`voucher-extraction.ts`, `extract-expense.ts`,
+`voucher-pipeline.ts`, `ORDER_MODEL` en `parse-order.ts` /
+`interpret-changes.ts`) seguía apuntando ahí. El `catch` de extracción lo
+convierte en `no_match` genérico, por eso parecía "no lee comprobantes".
+
+**Fix (2026-12-08):** default migrado a `google/gemini-3.5-flash-lite`
+(reemplazo oficial Google/OpenRouter, verificado disponible). Mismo cambio en
+`ORDER_MODEL` (pedidos) que usaba el mismo modelo dado de baja. `.env.local.example`
+y docs (`architecture.md`, `vouchers.md`, `assistant-agent.md`) actualizados en el
+mismo commit.
+
+Origen: reporte WhatsApp 2026-12-08 (Mercado Pago N° 191825690143 + `attachment.pdf`
+2 páginas) + fila `voucher_extractions` 02/12/2026 con error 404.

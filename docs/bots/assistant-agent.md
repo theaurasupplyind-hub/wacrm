@@ -168,7 +168,7 @@ actual no usa el endpoint de Vercel AI Gateway para este flujo.
 | ------------------------- | ---------------------------------------------- | ------------------------------------------------------------- |
 | `ASSISTANT_MODEL`         | Loop de tools y respuesta del asistente        | `google/gemini-2.5-flash-lite` vía default de `openrouter.ts` |
 | `EXTRACTOR_MODEL`         | Extracción/ruteo del webhook                   | `google/gemini-2.5-flash-lite`                                |
-| `VOUCHER_AI_MODEL`        | Voucher y extracción multimodal de gastos      | `google/gemini-2.5-flash`                                     |
+| `VOUCHER_AI_MODEL`        | Voucher y extracción multimodal de gastos      | `google/gemini-3.5-flash-lite`                                |
 | `ASSISTANT_TOOLS_ENABLED` | Selecciona loop nuevo vs. orquestador anterior | Loop activo salvo valor exacto `false`                        |
 
 ### Piloto acordado: DeepSeek solo para texto/agente
@@ -180,7 +180,7 @@ ASSISTANT_MODEL=deepseek/deepseek-v4.1-flash
 EXTRACTOR_MODEL=deepseek/deepseek-v4.1-flash
 ```
 
-Mantener `VOUCHER_AI_MODEL=google/gemini-2.5-flash` durante esta prueba. No
+Mantener `VOUCHER_AI_MODEL=google/gemini-3.5-flash-lite` durante esta prueba. No
 afirmar que el piloto está activo hasta confirmar las envs, el redeploy y una
 prueba en el entorno. Comparar los mismos casos con el modelo anterior: español
 rioplatense, contexto corto/multi-turn, clasificación, extracción JSON,

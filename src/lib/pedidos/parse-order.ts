@@ -7,10 +7,10 @@ import { parseDeliveryDate, serializeFechaEntrega } from './dates'
 import { buildVocabularyPromptBlock, type BotVocabulary } from '@/lib/catalog/vocabulary'
 import type { OrderContext, ParsedOrder, ParsedOrderItem, TipoEntrega } from './types'
 
-// `gemini-2.5-flash` (no-lite) sigue instrucciones multi-sección y conserva
+// `gemini-3.5-flash-lite` sigue instrucciones multi-sección y conserva
 // fielmente "sin lienzo" (regresión R2). Override por env si hace falta.
 function orderModel(): string {
-  return process.env.ORDER_MODEL || 'google/gemini-2.5-flash'
+  return process.env.ORDER_MODEL || 'google/gemini-3.5-flash-lite'
 }
 
 const BASE_SYSTEM_PROMPT = `Sos un extractor de pedidos de una fábrica de bastidores. Devolvés EXCLUSIVAMENTE un JSON sin texto extra, con este formato:
